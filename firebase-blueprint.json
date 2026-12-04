@@ -1,0 +1,82 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "Public profile configuration for authenticated users",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "The unique Firebase Authentication UID" },
+        "username": { "type": "string", "description": "Display username" },
+        "usernameLower": { "type": "string", "description": "Lowercased username for unique lookup" },
+        "email": { "type": "string", "description": "User email address" },
+        "passwordHash": { "type": "string", "description": "Secure password hash" },
+        "createdAt": { "type": "string", "description": "Timestamp of creation" }
+      },
+      "required": ["userId", "username", "usernameLower", "email", "passwordHash", "createdAt"]
+    },
+    "Script": {
+      "title": "Locked Script",
+      "description": "Encrypted or secured Roblox Lua script",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "code": { "type": "string" },
+        "passwordHash": { "type": "string" },
+        "ownerId": { "type": "string", "description": "References User userId or 'system'" },
+        "createdAt": { "type": "string" },
+        "views": { "type": "number" },
+        "antiScrapeEnabled": { "type": "boolean" },
+        "blockBrowsers": { "type": "boolean" },
+        "customHeaderRequired": { "type": "string" },
+        "allowedPlaceIds": { "type": "array", "description": "Optional allowed Roblox Place IDs; empty means universal" },
+        "layer1Code": { "type": "string" },
+        "layer2Code": { "type": "string" },
+        "layer3Code": { "type": "string" },
+        "layer4Code": { "type": "string" }
+      },
+      "required": ["id", "title", "code", "ownerId", "createdAt"]
+    },
+    "Session": {
+      "title": "User Session",
+      "description": "Active backend session token mapping",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["token", "userId", "createdAt"]
+    },
+    "AutoProtectSettings": {
+      "title": "Auto Protect Settings",
+      "description": "Global custom layer code configurations for all scripts",
+      "type": "object",
+      "properties": {
+        "layer1Code": { "type": "string" },
+        "layer2Code": { "type": "string" },
+        "layer3Code": { "type": "string" },
+        "layer4Code": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "users/{userId}": {
+      "schema": "User",
+      "description": "User profiles managed by custom auth"
+    },
+    "scripts/{scriptId}": {
+      "schema": "Script",
+      "description": "Secure Roblox script entries and their configurations"
+    },
+    "sessions/{tokenId}": {
+      "schema": "Session",
+      "description": "Session tokens mapping a randomly generated string to a userId"
+    },
+    "settings/{settingId}": {
+      "schema": "AutoProtectSettings",
+      "description": "Global settings including Layer 1, 2, 3, and 4 security code"
+    }
+  }
+}

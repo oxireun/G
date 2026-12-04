@@ -1,0 +1,1 @@
+print("this is compiled bytecode test!")

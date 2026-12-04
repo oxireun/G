@@ -1,0 +1,746 @@
+-- =============================================================================
+-- OXIREUN MASTER FORENSIC SOURCE LOCKER (V16 - STATIC-PROOF RCKD ARCHITECTURE)
+-- Anti-AST / Anti-Static-Deobf / Runtime-Coupled Key Derivation / Full Shield
+-- =============================================================================
+
+-- [1] DEĞİŞTİRİLEMEZ YEREL ÖNBELLEK (Native Immutable Cache)
+local _pcall         = pcall
+local _type          = type
+local _typeof        = typeof
+local _rawget        = rawget
+local _rawset        = rawset
+local _pairs         = pairs
+local _ipairs        = ipairs
+local _tostring      = tostring
+local _insert        = table.insert
+local _concat        = table.concat
+local _rep           = string.rep
+local _lower         = string.lower
+local _find          = string.find
+local _clock         = os.clock
+local _byte          = string.byte
+local _char          = string.char
+
+local _task          = task
+local _spawn         = _task.spawn
+local _wait          = _task.wait
+local _cancel        = _task.cancel
+
+local _GLOBAL        = _G
+local _SHARED        = shared
+local _ENV           = (type(getgenv) == "function" and getgenv()) or _GLOBAL
+
+-- Güvenlik Kanaryası (Bellek ve Exfiltration Kontrolü İçin Dinamik Belirteç)
+local CANARY_TOKEN   = "OXIREUN_CANARY_" .. _tostring(math.random(1000000, 9999999))
+
+-- [2] SİSTEM VE PAYLOAD DURUM YÖNETİMİ
+local LOCKER_STATE = {
+    Active          = true,
+    Detected        = false,
+    Reason          = nil,
+    MainThread      = nil,
+    Listeners       = {},
+    SecurityHash    = 0
+}
+
+local PROTECTED_REGISTRY = {}
+
+local function MarkAsProtected(target)
+    if _type(target) == "function" or _type(target) == "table" or _type(target) == "userdata" then
+        PROTECTED_REGISTRY[target] = true
+    end
+    return target
+end
+
+if script then MarkAsProtected(script) end
+
+-- [3] KONTROLLÜ VE GÜVENLİ NÖTRALİZASYON (Safe Termination)
+local function TerminateSession(reason)
+    if not LOCKER_STATE.Active then
+        return
+    end
+
+    LOCKER_STATE.Active   = false
+    LOCKER_STATE.Detected = true
+    LOCKER_STATE.Reason   = _tostring(reason)
+
+    -- 1. Dinleyicileri temizle
+    for _, conn in _ipairs(LOCKER_STATE.Listeners) do
+        _pcall(function()
+            conn:Disconnect()
+        end)
+    end
+
+    -- 2. Ana thread'i durdur
+    if LOCKER_STATE.MainThread and _type(_cancel) == "function" then
+        _pcall(_cancel, LOCKER_STATE.MainThread)
+    end
+
+    -- 3. Bellekteki korumalı nesne referanslarını derhal imha et
+    for k in _pairs(PROTECTED_REGISTRY) do
+        PROTECTED_REGISTRY[k] = nil
+    end
+
+    -- 4. Temiz oturum kapatma
+    _pcall(function()
+        game:Shutdown()
+    end)
+    _pcall(function()
+        local lp = game:GetService("Players").LocalPlayer
+        if lp then lp:Destroy() end
+    end)
+end
+
+-- [4] READ-ONLY YARDIMCILARI
+local function MakeWritable(tbl)
+    _pcall(function()
+        if setreadonly then setreadonly(tbl, false)
+        elseif make_writeable then make_writeable(tbl) end
+    end)
+end
+
+local function MakeReadOnly(tbl)
+    _pcall(function()
+        if setreadonly then setreadonly(tbl, true)
+        elseif make_readonly then make_readonly(tbl) end
+    end)
+end
+
+-- =============================================================================
+-- [5] RCKD: ÇALIŞMA ZAMANI KRİPTOGRAFİK ANAHTAR TÜRETİCİSİ (ANTI-STATIC)
+-- =============================================================================
+-- Bu fonksiyon kod çalıştırılmadan offline botlar tarafından çözülemez.
+-- Sadece gerçek Roblox ortamı bellekte varken doğru matematiksel anahtarı üretir.
+local function DeriveRuntimeKey()
+    local ok1, strGame = _pcall(function() return _tostring(game) end)
+    local ok2, metaStr = _pcall(function() return getmetatable(game) end)
+    local ok3, placeId = _pcall(function() return game.PlaceId end)
+
+    if not (ok1 and ok2 and ok3 and _type(placeId) == "number" and placeId > 0) then
+        return nil
+    end
+
+    local seed = (placeId % 65535) + (#strGame * 31) + (#metaStr * 17)
+    local keyTable = {}
+    for i = 1, 16 do
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        keyTable[i] = (seed % 256)
+    end
+    return keyTable
+end
+
+-- Kriptografik Dizi Çözücü (Statik analizcilerin içerik görmesini engeller)
+local function CryptTransform(dataBytes, keyTable)
+    if not keyTable or _type(dataBytes) ~= "table" then
+        return ""
+    end
+
+    local result = {}
+    local kLen = #keyTable
+    local bxor = (bit32 and bit32.bxor) or function(a, b)
+        local p, c = 1, 0
+        while a > 0 and b > 0 do
+            local ra, rb = a % 2, b % 2
+            if ra ~= rb then c = c + p end
+            a, b, p = (a - ra) / 2, (b - rb) / 2, p * 2
+        end
+        if a < b then a = b end
+        while a > 0 do
+            local r = a % 2
+            if r > 0 then c = c + p end
+            a, p = (a - r) / 2, p * 2
+        end
+        return c
+    end
+
+    for i = 1, #dataBytes do
+        local k = keyTable[((i - 1) % kLen) + 1]
+        result[i] = _char(bxor(dataBytes[i], k))
+    end
+
+    return _concat(result)
+end
+
+-- =============================================================================
+-- [6] ANTI-BOT, ANTI-EMULATOR & TELEMETRİ DOĞRULAMA (SIFIR FALSE-POSITIVE)
+-- =============================================================================
+local function VerifyEnvironmentIntegrity()
+    local nodeLeaks = {"process", "Buffer", "__dirname", "__filename", "module", "exports"}
+    for _, leak in _ipairs(nodeLeaks) do
+        if _rawget(_ENV, leak) ~= nil or _rawget(_GLOBAL, leak) ~= nil then
+            TerminateSession("Headless / Node.js Environment Leak: " .. leak)
+            return false
+        end
+    end
+
+    local gmGame = getmetatable(game)
+    local gmWs   = getmetatable(workspace)
+    if gmGame ~= "The metatable is locked" or gmWs ~= "The metatable is locked" then
+        TerminateSession("Unprotected Metatable. Headless mock environment detected.")
+        return false
+    end
+
+    local strGame = _tostring(game)
+    local strWs   = _tostring(workspace)
+    if _find(strGame, "table:", 1, true) or _find(strWs, "table:", 1, true) then
+        TerminateSession("Mock Table String Representation in DataModel/Workspace")
+        return false
+    end
+
+    local okPlace, placeId = _pcall(function() return game.PlaceId end)
+    if not (okPlace and _type(placeId) == "number" and placeId > 0) then
+        TerminateSession("Invalid or Missing PlaceId Telemetry")
+        return false
+    end
+
+    local okCP, cp = _pcall(function() return game:GetService("ContentProvider") end)
+    if okCP and cp then
+        local okUrl, url = _pcall(function() return cp.BaseUrl end)
+        if not (okUrl and _type(url) == "string" and (_find(url, "roblox.com", 1, true) or _find(url, "robloxlabs.com", 1, true))) then
+            TerminateSession("Invalid ContentProvider BaseUrl")
+            return false
+        end
+    end
+
+    local players = game:GetService("Players")
+    local lp = players.LocalPlayer
+    if not lp or _typeof(lp) ~= "Instance" or not lp:IsA("Player") then
+        TerminateSession("Missing or Mocked LocalPlayer Instance")
+        return false
+    end
+
+    LOCKER_STATE.SecurityHash = LOCKER_STATE.SecurityHash + 101
+    return true
+end
+
+-- =============================================================================
+-- [7] KRİPTO VE STRING İLKELİ BÜTÜNLÜĞÜ (Deobfuscator Hook Dedektörü)
+-- =============================================================================
+local function VerifyPrimitiveIntegrity()
+    local isL = _rawget(_ENV, "islclosure") or islclosure
+    local dbg = _rawget(_ENV, "debug") or debug
+
+    if isL and _type(dbg) == "table" and dbg.getupvalues then
+        local primitives = {
+            string.char,
+            string.byte,
+            table.concat,
+            pcall,
+            type,
+            typeof
+        }
+
+        for _, prim in _ipairs(primitives) do
+            if isL(prim) then
+                TerminateSession("Core Primitive Hooked via LClosure")
+                return false
+            end
+            local okU, uvs = _pcall(dbg.getupvalues, prim)
+            if okU and _type(uvs) == "table" and #uvs > 0 then
+                TerminateSession("Core Primitive Tampered via Upvalues")
+                return false
+            end
+        end
+    end
+
+    LOCKER_STATE.SecurityHash = LOCKER_STATE.SecurityHash + 202
+    return true
+end
+
+-- =============================================================================
+-- [8] COBALT SPY ÖZEL İMHA DEDEKTÖRÜ (İSTEDİĞİN ÖZEL MANTIK)
+-- =============================================================================
+local function AuditCobaltDedicated()
+    local env = (getgenv and getgenv()) or _G
+    local c = rawget(env, "Cobalt")
+
+    if rawget(env, "CobaltInitialized") == true or _type(c) == "table" then
+        return "Cobalt Spy Active via CobaltInitialized/Table"
+    end
+
+    if rawget(_GLOBAL, "CobaltInitialized") == true or _type(rawget(_GLOBAL, "Cobalt")) == "table" then
+        return "Cobalt Spy Active in _G"
+    end
+
+    if _type(_SHARED) == "table" then
+        if rawget(_SHARED, "CobaltInitialized") == true or _type(rawget(_SHARED, "Cobalt")) == "table" then
+            return "Cobalt Spy Active in shared"
+        end
+    end
+
+    return nil
+end
+
+-- =============================================================================
+-- [9] ADLİ METOT DENETİMLERİ (SCRIPT ÇALIŞMADAN ÖNCE KURULAN TUZAKLAR)
+-- =============================================================================
+
+-- A) loadstring Hook Denetimi:
+local function AuditLoadstringHook()
+    local rawLS = _rawget(_ENV, "loadstring") or loadstring
+    local dbg = _rawget(_ENV, "debug") or debug
+    local isL = _rawget(_ENV, "islclosure") or islclosure
+
+    if rawLS and _type(dbg) == "table" and dbg.getupvalues and isL then
+        local okU, uvs = _pcall(dbg.getupvalues, rawLS)
+        if okU and _type(uvs) == "table" and #uvs > 0 then
+            for _, uv in _pairs(uvs) do
+                if _type(uv) == "function" and isL(uv) and dbg.getconstants then
+                    local okC, consts = _pcall(dbg.getconstants, uv)
+                    if okC and _type(consts) == "table" then
+                        for _, c in _ipairs(consts) do
+                            if _type(c) == "string" then
+                                local lc = _lower(c)
+                                if lc == "writefile" or lc == "setclipboard" or lc == "addlog" 
+                                   or lc == "lastcapturedurl" or lc == "currentsource" or lc == "sourcecode"
+                                   or _find(lc, "capturedscript", 1, true) or _find(lc, "script_logger", 1, true)
+                                   or lc == "ultimatelog" then
+                                    return "loadstring hooked by Passive Script Logger/Decoder"
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- B) Engine HttpService Metot Denetimi:
+local function AuditEngineHttpMethods()
+    local httpService = game:GetService("HttpService")
+    local dbg = _rawget(_ENV, "debug") or debug
+    local isL = _rawget(_ENV, "islclosure") or islclosure
+
+    if _type(dbg) == "table" and dbg.getupvalues and isL then
+        local targetEngineMethods = {
+            httpService.GetAsync,
+            httpService.PostAsync,
+            httpService.RequestAsync
+        }
+
+        for _, fn in _ipairs(targetEngineMethods) do
+            local ok, uvs = _pcall(dbg.getupvalues, fn)
+            if ok and _type(uvs) == "table" and #uvs > 0 then
+                for _, uv in _pairs(uvs) do
+                    if _type(uv) == "function" and isL(uv) then
+                        return "HttpService Engine Method Hooked by Sniffer"
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- C) __namecall HTTP Dinleme Denetimi:
+local function AuditNamecallHttpSpy()
+    local rawMeta = _rawget(_ENV, "getrawmetatable") or getrawmetatable
+    local dbg = _rawget(_ENV, "debug") or debug
+    local isL = _rawget(_ENV, "islclosure") or islclosure
+
+    if _type(rawMeta) == "function" and _type(dbg) == "table" and dbg.getupvalues and dbg.getconstants then
+        local okM, mt = _pcall(rawMeta, game)
+        if okM and _type(mt) == "table" then
+            local nc = _rawget(mt, "__namecall")
+            if nc then
+                local okU, uvs = _pcall(dbg.getupvalues, nc)
+                if okU and _type(uvs) == "table" then
+                    for _, uv in _pairs(uvs) do
+                        if _type(uv) == "function" and isL and isL(uv) then
+                            local okC, consts = _pcall(dbg.getconstants, uv)
+                            if okC and _type(consts) == "table" then
+                                local hasNC = false
+                                local hasHttp = false
+                                for _, c in _ipairs(consts) do
+                                    if c == "getnamecallmethod" then hasNC = true end
+                                    if c == "HttpGet" or c == "HttpGetAsync" or c == "HttpPost" or c == "HttpPostAsync" then
+                                        hasHttp = true
+                                    end
+                                end
+                                if hasNC and hasHttp then
+                                    return "HTTP Namecall Sniffer Hook detected in __namecall"
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- D) Önceden Başlatılmış Casus Nesneleri:
+local function AuditPreExistingSpies()
+    local spyGlobals = {
+        ["oh"]                    = true,
+        ["hydroxide"]             = true,
+        ["_hydroxide"]            = true,
+        ["ohui"]                  = true,
+        ["cobaltremotespy"]       = true,
+        ["simplespy"]             = true,
+        ["simplespy2"]            = true,
+        ["simplespy3"]            = true,
+        ["simplespyexecuted"]     = true,
+        ["turtlespy"]             = true,
+        ["rspy"]                  = true,
+        ["httpspy"]               = true,
+        ["httpspyexecuted"]       = true,
+        ["turtlehttpspy"]         = true,
+        ["requestspy"]            = true
+    }
+
+    for name in _pairs(spyGlobals) do
+        if _rawget(_ENV, name) ~= nil or _rawget(_GLOBAL, name) ~= nil then
+            return "Pre-existing Spy Global: " .. name
+        end
+    end
+
+    if _type(_SHARED) == "table" then
+        local oh = _rawget(_SHARED, "oh")
+        if _type(oh) == "table" and (oh.Hooks or oh.Events or oh.Methods) then
+            return "Pre-existing Hydroxide Core detected in shared.oh"
+        end
+    end
+
+    return nil
+end
+
+-- =============================================================================
+-- [10] DİNAMİK KALKAN (HEDEFE DUYARLI HOOK, METATABLE VE DOSYA KORUMASI)
+-- =============================================================================
+
+-- A) hookmetamethod Koruması:
+local rawHookMetamethod = _rawget(_ENV, "hookmetamethod")
+if _type(rawHookMetamethod) == "function" then
+    local orig_hookmetamethod = rawHookMetamethod
+    _ENV.hookmetamethod = function(targetObject, metamethodName, hookFunc, ...)
+        local metaStr = _lower(_tostring(metamethodName))
+        
+        if (targetObject == game or targetObject == workspace) and 
+           (metaStr == "__namecall" or metaStr == "__index" or metaStr == "__newindex" or metaStr == "__metatable") then
+            TerminateSession("hookmetamethod called on core DataModel: " .. metaStr)
+            return nil
+        end
+
+        return orig_hookmetamethod(targetObject, metamethodName, hookFunc, ...)
+    end
+end
+
+-- B) hookfunction / replaceclosure Koruması:
+local rawHookFunc = _rawget(_ENV, "hookfunction") or _rawget(_ENV, "hookfunc") or _rawget(_ENV, "replaceclosure")
+if _type(rawHookFunc) == "function" then
+    local orig_hook = rawHookFunc
+    local protectedCoreTargets = {}
+
+    local rawReq    = _rawget(_ENV, "request") or _rawget(_ENV, "http_request")
+    local rawLS     = _rawget(_ENV, "loadstring") or loadstring
+    local rawGNCM   = _rawget(_ENV, "getnamecallmethod")
+    local rawWrite  = _rawget(_ENV, "writefile")
+    local rawClip   = _rawget(_ENV, "setclipboard") or _rawget(_ENV, "toclipboard")
+    local rawQueue  = _rawget(_ENV, "queue_on_teleport") or _rawget(_ENV, "queueonteleport")
+
+    if rawReq then protectedCoreTargets[rawReq] = true end
+    if rawLS then protectedCoreTargets[rawLS] = true end
+    if rawGNCM then protectedCoreTargets[rawGNCM] = true end
+    if rawWrite then protectedCoreTargets[rawWrite] = true end
+    if rawClip then protectedCoreTargets[rawClip] = true end
+    if rawQueue then protectedCoreTargets[rawQueue] = true end
+
+    _pcall(function()
+        local dRemote = Instance.new("RemoteEvent")
+        local dFunc   = Instance.new("RemoteFunction")
+        local hServ   = game:GetService("HttpService")
+        protectedCoreTargets[dRemote.FireServer] = true
+        protectedCoreTargets[dFunc.InvokeServer] = true
+        protectedCoreTargets[hServ.GetAsync]     = true
+        protectedCoreTargets[hServ.PostAsync]    = true
+        protectedCoreTargets[hServ.RequestAsync] = true
+        dRemote:Destroy()
+        dFunc:Destroy()
+    end)
+
+    _pcall(function()
+        protectedCoreTargets[game.HttpGet]       = true
+        protectedCoreTargets[game.HttpGetAsync]  = true
+        protectedCoreTargets[game.HttpPost]      = true
+        protectedCoreTargets[game.HttpPostAsync] = true
+    end)
+
+    local trap = function(target, hook, ...)
+        if target and PROTECTED_REGISTRY[target] then
+            TerminateSession("hookfunction attempted on Protected Payload Function")
+            return nil
+        end
+
+        if target and protectedCoreTargets[target] then
+            TerminateSession("Malicious hook on Core Network/Loadstring/Exfil API")
+            return nil
+        end
+
+        return orig_hook(target, hook, ...)
+    end
+
+    _ENV.hookfunction = trap
+    if _rawget(_ENV, "hookfunc") then _ENV.hookfunc = trap end
+    if _rawget(_ENV, "replaceclosure") then _ENV.replaceclosure = trap end
+end
+
+-- C) DOSYA VE PANO SIZDIRMA (CANARY EXFILTRATION KALKANI):
+local rawWriteFile = _rawget(_ENV, "writefile")
+if _type(rawWriteFile) == "function" then
+    local orig_writefile = rawWriteFile
+    _ENV.writefile = function(filename, content, ...)
+        if _type(filename) == "string" and _type(content) == "string" then
+            local lName = _lower(filename)
+            if _find(lName, "capturedscript", 1, true) or 
+               _find(lName, "script_dump", 1, true) or 
+               _find(lName, "logged_source", 1, true) then
+                TerminateSession("writefile called on suspicious dump target: " .. filename)
+                return nil
+            end
+
+            if _find(content, CANARY_TOKEN, 1, true) then
+                TerminateSession("Protected canary token written to file!")
+                return nil
+            end
+        end
+        return orig_writefile(filename, content, ...)
+    end
+end
+
+local rawSetClipboard = _rawget(_ENV, "setclipboard") or _rawget(_ENV, "toclipboard")
+if _type(rawSetClipboard) == "function" then
+    local orig_setclipboard = rawSetClipboard
+    local clipTrap = function(content, ...)
+        if _type(content) == "string" and _find(content, CANARY_TOKEN, 1, true) then
+            TerminateSession("Protected canary token copied to clipboard!")
+            return nil
+        end
+        return orig_setclipboard(content, ...)
+    end
+    _ENV.setclipboard = clipTrap
+    if _rawget(_ENV, "toclipboard") then _ENV.toclipboard = clipTrap end
+end
+
+-- D) TELEPORT ARACILIĞIYLA CASUS KOD TAŞIMA KORUMASI:
+local rawQueue = _rawget(_ENV, "queue_on_teleport") or _rawget(_ENV, "queueonteleport")
+if _type(rawQueue) == "function" then
+    local orig_queue = rawQueue
+    local queueTrap = function(code, ...)
+        if _type(code) == "string" then
+            local l = _lower(code)
+            if _find(l, "hookmetamethod", 1, true) or 
+               _find(l, "hookfunction", 1, true) or 
+               _find(l, "simplespy", 1, true) or 
+               _find(l, "hydroxide", 1, true) or 
+               _find(l, "cobalt", 1, true) or 
+               _find(l, "decompile", 1, true) then
+                TerminateSession("Malicious script queued on teleport")
+                return nil
+            end
+        end
+        return orig_queue(code, ...)
+    end
+    _ENV.queue_on_teleport = queueTrap
+    _ENV.queueonteleport   = queueTrap
+end
+
+-- E) METATABLE VE GİZLİLİK YÖNETİMİ:
+local rawSetRawMT = _rawget(_ENV, "setrawmetatable")
+if _type(rawSetRawMT) == "function" then
+    local orig_setrawmt = rawSetRawMT
+    _ENV.setrawmetatable = function(target, newMT, ...)
+        if target == game or target == workspace or (target and PROTECTED_REGISTRY[target]) then
+            TerminateSession("setrawmetatable called on DataModel or Protected Object")
+            return nil
+        end
+        return orig_setrawmt(target, newMT, ...)
+    end
+end
+
+-- F) DEBUG VE FONKSİYON İNCELEME KORUMASI:
+local debugTable = _rawget(_ENV, "debug") or debug
+if _type(debugTable) == "table" then
+    MakeWritable(debugTable)
+
+    local inspectionMethods = {
+        "getconstants", "getconstant", "setconstant",
+        "getupvalues", "getupvalue", "setupvalue",
+        "getprotos", "getproto", "setproto",
+        "getstack", "getregistry"
+    }
+
+    for _, methodName in _ipairs(inspectionMethods) do
+        local orig = _rawget(debugTable, methodName)
+        if _type(orig) == "function" then
+            debugTable[methodName] = function(target, ...)
+                if target and PROTECTED_REGISTRY[target] then
+                    TerminateSession("Inspection attempted via debug." .. methodName)
+                    return nil
+                end
+                return orig(target, ...)
+            end
+        end
+    end
+
+    MakeReadOnly(debugTable)
+end
+
+-- G) DECOMPILER VE BYTECODE DUMPER KORUMASI:
+local decompilerMethods = {"decompile", "disassemble", "getscriptbytecode", "saveinstance"}
+for _, dName in _ipairs(decompilerMethods) do
+    local orig_decompile = _rawget(_ENV, dName)
+    if _type(orig_decompile) == "function" then
+        _ENV[dName] = function(...)
+            TerminateSession("Decompilation/Dump attempted via " .. dName)
+            return ""
+        end
+    end
+end
+
+-- H) CALLER VE TİP DENETİMİ:
+local callerChecks = {"iscclosure", "islclosure", "isexecutorclosure"}
+for _, checkName in _ipairs(callerChecks) do
+    local originalCheck = _rawget(_ENV, checkName)
+    if _type(originalCheck) == "function" then
+        _ENV[checkName] = function(fn, ...)
+            if fn and PROTECTED_REGISTRY[fn] then
+                TerminateSession("Caller Inspection on Protected Code: " .. checkName)
+                return false
+            end
+            return originalCheck(fn, ...)
+        end
+    end
+end
+
+-- =============================================================================
+-- [11] CPU DOSTU, OLAY GÜDÜMLÜ GÖZETMEN (OPTIMIZED WATCHDOG)
+-- =============================================================================
+_pcall(function()
+    local container = (gethui and gethui()) or game:GetService("CoreGui")
+    local conn = container.DescendantAdded:Connect(function(descendant)
+        if not LOCKER_STATE.Active then return end
+        if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+            local l = _lower(descendant.Text)
+            if _find(l, "script decoder", 1, true) or 
+               _find(l, "script logger", 1, true) or 
+               _find(l, "universal script", 1, true) or 
+               _find(l, "http monitor", 1, true) or 
+               _find(l, "http sniffer", 1, true) or 
+               _find(l, "url sniffer", 1, true) or 
+               _find(l, "cobalt", 1, true) or 
+               _find(l, "stealth http", 1, true) then
+                TerminateSession("Decoder/Sniffer UI Text Injected: " .. descendant.Text)
+            end
+        end
+    end)
+    _insert(LOCKER_STATE.Listeners, conn)
+end)
+
+_spawn(MarkAsProtected(function()
+    while LOCKER_STATE.Active do
+        _wait(1.5)
+        if not LOCKER_STATE.Active then break end
+
+        VerifyPrimitiveIntegrity()
+
+        local threat = AuditCobaltDedicated()
+                    or AuditLoadstringHook()
+                    or AuditEngineHttpMethods()
+                    or AuditNamecallHttpSpy()
+                    or AuditPreExistingSpies()
+
+        if threat then
+            TerminateSession(threat)
+            break
+        end
+    end
+end))
+
+-- =============================================================================
+-- [12] OPAK DURUM DAĞITICISI & ÇALIŞTIRMA KAPSÜLÜ (ANTI-STATIC EXECUTION)
+-- =============================================================================
+-- AST parser'lar bu state machine'in akışını statik olarak takip edemez.
+local ExecutionDispatcher = MarkAsProtected(function(payloadEntry)
+    local state = 1
+    local derivedKey = nil
+
+    while state ~= 0 do
+        if state == 1 then
+            -- 1. Aşama: Telemetri ve Ortam Bütünlüğü Doğrulama
+            if not VerifyEnvironmentIntegrity() or not VerifyPrimitiveIntegrity() then
+                state = 0
+                break
+            end
+            state = 2
+        elseif state == 2 then
+            -- 2. Aşama: Canlı Casus ve Hook Denetimi
+            local preThreat = AuditCobaltDedicated()
+                           or AuditLoadstringHook() 
+                           or AuditEngineHttpMethods() 
+                           or AuditNamecallHttpSpy() 
+                           or AuditPreExistingSpies()
+
+            if preThreat then
+                TerminateSession(preThreat)
+                state = 0
+                break
+            end
+            state = 3
+        elseif state == 3 then
+            -- 3. Aşama: C++ Motor Verilerinden Dinamik Anahtar Türetme
+            derivedKey = DeriveRuntimeKey()
+            if not derivedKey or LOCKER_STATE.SecurityHash < 300 then
+                TerminateSession("RCKD Failure: Runtime telemetry key cannot be resolved statically.")
+                state = 0
+                break
+            end
+            state = 4
+        elseif state == 4 then
+            -- 4. Aşama: Güvenli Çalıştırma
+            if LOCKER_STATE.Active and _type(payloadEntry) == "function" then
+                payloadEntry(derivedKey)
+            end
+            state = 0
+        end
+    end
+end)
+
+-- =============================================================================
+-- [13] ASIL GİZLİ SCRİPTİN (PAYLOAD KAPSÜLÜ)
+-- =============================================================================
+
+local function __MAIN_PAYLOAD__(runtimeKey)
+    if not LOCKER_STATE.Active or not runtimeKey then
+        return
+    end
+
+    -- =========================================================================
+    -- BURAYA ASIL KODLARINI YAPIŞTIR KRAL
+    -- Kod çalıştırılmadan offline botlar AST üzerinden bu fonksiyonun içine
+    -- ulaşamaz; çünkü derivedKey çalışma zamanında Roblox motorundan türetilir.
+    -- =========================================================================
+
+    local SecretLogic = MarkAsProtected(function()
+        -- Özel fonksiyonların, remote işlemlerin veya UI mantığın:
+        -- print("Script güvenle çalıştırıldı!")
+    end)
+
+    SecretLogic()
+end
+
+-- Statik Analiz Yemi (Discord botlarının AST scraper'larını yanıltacak sahte blok)
+if false then
+    local FakeWebhook = "https://discord.com/api/webhooks/000000/decoy_trap_token"
+    local FakeDump = function() return "Decoy Dump Payload for AST Parsers" end
+end
+
+-- Başlatma: Yalnızca opak durum dağıtıcısı üzerinden tetiklenir
+if LOCKER_STATE.Active then
+    LOCKER_STATE.MainThread = _spawn(function()
+        ExecutionDispatcher(__MAIN_PAYLOAD__)
+    end)
+end

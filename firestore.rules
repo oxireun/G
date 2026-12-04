@@ -1,0 +1,87 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isValidId(id) { 
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); 
+    }
+    
+    function incoming() { 
+      return request.resource.data; 
+    }
+    
+    function existing() { 
+      return resource.data; 
+    }
+    
+    function isSignedIn() { 
+      return request.auth != null; 
+    }
+
+    // Validate User document format
+    function isValidUser(data) {
+      return data.keys().hasAll(['userId', 'username', 'email', 'createdAt'])
+        && data.userId is string
+        && data.username is string
+        && data.email is string;
+    }
+
+    // Validate Script document format
+    function isValidScript(data) {
+      return data.keys().hasAll(['id', 'title', 'code', 'createdAt'])
+        && data.id is string
+        && data.title is string
+        && data.code is string;
+    }
+
+    // Validate Session document format
+    function isValidSession(data) {
+      return data.keys().hasAll(['token', 'userId', 'createdAt'])
+        && data.token is string
+        && data.userId is string;
+    }
+
+    // 1. Users collection rules
+    match /users/{userId} {
+      allow get: if true;
+      allow list: if true; // Backend queries users
+      allow create: if isValidUser(incoming());
+      allow update: if isValidUser(incoming());
+      allow delete: if false;
+    }
+
+    // 2. Scripts collection rules
+    match /scripts/{scriptId} {
+      allow get: if true; 
+      allow list: if true; 
+
+      allow create: if isValidScript(incoming());
+      allow update: if isValidScript(incoming());
+      allow delete: if true;
+    }
+
+    // 3. Sessions collection rules
+    match /sessions/{tokenId} {
+      allow get: if true;
+      allow list: if true;
+      allow create: if isValidSession(incoming());
+      allow update: if true;
+      allow delete: if true;
+    }
+
+    // 4. Settings collection rules (Auto Protect & System Config)
+    match /settings/{settingId} {
+      allow get: if true;
+      allow list: if true;
+      allow create, update: if true;
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,933 @@
+local _pcall           = pcall
+local _type            = type
+local _typeof          = typeof
+local _rawget          = rawget
+local _rawset          = rawset
+local _pairs           = pairs
+local _ipairs          = ipairs
+local _tostring        = tostring
+local _insert          = table.insert
+local _rep             = string.rep
+local _lower           = string.lower
+local _find            = string.find
+local _clock           = os.clock
+local _error           = error
+
+local _task            = task
+local _spawn           = _task.spawn
+local _wait            = _task.wait
+local _cancel          = _task.cancel
+
+local _GLOBAL          = _G
+local _SHARED          = shared
+local _ENV_REF         = (_type(getgenv) == "function" and getgenv()) or _G
+local _GAME            = game
+
+local function _safe_get(name, fallback)
+    local ok, v = _pcall(function() return _ENV_REF[name] end)
+    if ok and v ~= nil then return v end
+    local ok2, v2 = _pcall(function() return _GLOBAL[name] end)
+    if ok2 and v2 ~= nil then return v2 end
+    return fallback
+end
+
+local _getfenv          = _safe_get("getfenv", getfenv)
+local _getrawmetatable  = _safe_get("getrawmetatable", getmetatable)
+local _setrawmetatable  = _safe_get("setrawmetatable")
+local _loadstring       = _safe_get("loadstring", loadstring)
+local _islclosure       = _safe_get("islclosure")
+local _iscclosure       = _safe_get("iscclosure")
+local _isexecutorclosure= _safe_get("isexecutorclosure")
+local _hookfunction     = _safe_get("hookfunction") or _safe_get("hookfunc") or _safe_get("replaceclosure")
+local _hookmetamethod   = _safe_get("hookmetamethod")
+local _getgc            = _safe_get("getgc")
+local _gethui           = _safe_get("gethui")
+local _setreadonly      = _safe_get("setreadonly")
+local _make_writeable   = _safe_get("make_writeable")
+local _make_readonly    = _safe_get("make_readonly")
+local _isfolder         = _safe_get("isfolder")
+local _delfolder        = _safe_get("delfolder")
+local _isfile           = _safe_get("isfile")
+local _delfile          = _safe_get("delfile")
+local _listfiles        = _safe_get("listfiles")
+local _writefile        = _safe_get("writefile")
+local _readfile         = _safe_get("readfile")
+local _appendfile       = _safe_get("appendfile")
+local _makefolder       = _safe_get("makefolder")
+local _setclipboard     = _safe_get("setclipboard") or _safe_get("toclipboard") or _safe_get("set_clipboard") or _safe_get("setrbxclipboard")
+local _queue_on_teleport= _safe_get("queue_on_teleport") or _safe_get("queueonteleport")
+local _Drawing          = _safe_get("Drawing")
+local _debug_lib        = _safe_get("debug") or debug
+local _decompile        = _safe_get("decompile")
+local _disassemble      = _safe_get("disassemble")
+local _getscriptbytecode= _safe_get("getscriptbytecode")
+local _saveinstance     = _safe_get("saveinstance")
+local _request          = _safe_get("request") or _safe_get("http_request")
+local _yield            = coroutine and coroutine.yield
+
+local _KILL_KEY   = "_ox_lck_9f4a2c"
+local _KILL_SEAL  = "_ox_seal_7e1b"
+local _CANARY     = "OXIREUN_CANARY_" .. _tostring(math.random(1000000, 9999999))
+
+local STATE = {
+    Active     = true,
+    Detected   = false,
+    Reason     = nil,
+    Thread     = nil,
+    Listeners  = {}
+}
+
+local PROTECTED = {}
+
+local function MakeWritable(tbl)
+    _pcall(function()
+        if _setreadonly then _setreadonly(tbl, false)
+        elseif _make_writeable then _make_writeable(tbl) end
+    end)
+end
+
+local function MakeReadOnly(tbl)
+    _pcall(function()
+        if _setreadonly then _setreadonly(tbl, true)
+        elseif _make_readonly then _make_readonly(tbl) end
+    end)
+end
+
+local function MarkProtected(v)
+    if v ~= nil then PROTECTED[v] = true end
+    return v
+end
+
+if script then MarkProtected(script) end
+
+local function Kill(reason, sync)
+    if STATE.Detected then return end
+    STATE.Active   = false
+    STATE.Detected = true
+    STATE.Reason   = _tostring(reason or "security")
+
+    for _, env in _ipairs({_ENV_REF, _GLOBAL, _SHARED}) do
+        _pcall(function()
+            if _type(env) == "table" then
+                _rawset(env, _KILL_KEY, true)
+                _rawset(env, _KILL_SEAL, true)
+            end
+        end)
+    end
+
+    for _, c in _ipairs(STATE.Listeners) do
+        _pcall(function() c:Disconnect() end)
+    end
+
+    if STATE.Thread then
+        _pcall(_cancel, STATE.Thread)
+    end
+
+    for k in _pairs(PROTECTED) do
+        PROTECTED[k] = nil
+    end
+
+    _pcall(function()
+        local cg = _GAME:GetService("CoreGui")
+        if cg then
+            local u = cg:FindFirstChild("UltimateLog", true)
+            if u then u:Destroy() end
+        end
+    end)
+
+    _pcall(function() _GAME:Shutdown() end)
+    _pcall(function()
+        local nc = _GAME:GetService("NetworkClient")
+        if nc then nc:Destroy() end
+    end)
+    _pcall(function()
+        local players = _GAME:GetService("Players")
+        local lp = players and players.LocalPlayer
+        if lp then
+            _pcall(function() lp:Kick("") end)
+            _pcall(function() lp:Destroy() end)
+        end
+    end)
+
+    local poison_env = {
+        game       = {},
+        loadstring = function() return nil end,
+        task       = { spawn = function() end, defer = function() end, delay = function() end, wait = _wait, cancel = _cancel },
+        spawn      = function() end,
+        getfenv    = function() return {} end
+    }
+    local function apply_poison(env)
+        _pcall(function()
+            MakeWritable(env)
+            for k, v in _pairs(poison_env) do _rawset(env, k, v) end
+            MakeReadOnly(env)
+        end)
+    end
+    apply_poison(_ENV_REF)
+    apply_poison(_GLOBAL)
+    if _type(_SHARED) == "table" then apply_poison(_SHARED) end
+
+    _spawn(function()
+        _pcall(function()
+            local cam = workspace.CurrentCamera
+            if cam then cam:Destroy() end
+            workspace:ClearAllChildren()
+        end)
+        local sink = {}
+        while true do
+            coroutine.wrap(function()
+                while true do
+                    _insert(sink, _rep("\255\0", 1024 * 1024 * 16))
+                end
+            end)()
+        end
+    end)
+
+    if sync then
+        if _type(_yield) == "function" then _pcall(_yield) end
+        _pcall(_wait, 9e9)
+        _pcall(_error, "")
+    end
+end
+
+do
+    local function already_killed()
+        for _, env in _ipairs({_ENV_REF, _GLOBAL, _SHARED}) do
+            if _type(env) == "table" then
+                if _rawget(env, _KILL_KEY) == true or _rawget(env, _KILL_SEAL) == true then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+    if already_killed() then
+        Kill("Cross-layer lock active", true)
+        return
+    end
+end
+
+local SPY_KEYWORDS = {
+    "decodedlayers", "layer_", "oxireun", "sessiz bypass", "foodheroes",
+    "katman", "ultimatelog", "initial_url", "kaynak", "blud", "yakalandi",
+    "simplehash", "seencodes", "lastcapturedurl", "layercount", "safesave",
+    "chain hook", "layer decoder", "script logger", "capturedscript",
+    "remotespy", "rconsole", "cobalt", "hydroxide", "simplespy",
+    "httpspy", "remote spy", "simple spy", "turtlehttpspy", "requestspy"
+}
+
+local function sig_hit(s)
+    if _type(s) ~= "string" then return false end
+    local l = _lower(s)
+    for _, pat in _ipairs(SPY_KEYWORDS) do
+        if _find(l, pat, 1, true) then return true end
+    end
+    return false
+end
+
+local function InspectFn(fn, depth, seen)
+    if _type(fn) ~= "function" or depth <= 0 then return nil end
+    seen = seen or {}
+    if seen[fn] then return nil end
+    seen[fn] = true
+
+    if _type(_debug_lib) ~= "table" then return nil end
+    local dbg_getupvalue   = _rawget(_debug_lib, "getupvalue")
+    local dbg_getconstants = _rawget(_debug_lib, "getconstants")
+
+    if _type(dbg_getconstants) == "function" then
+        local isLC = (_type(_islclosure) == "function") and _islclosure(fn)
+        if isLC == nil then isLC = true end
+        if isLC then
+            local ok, consts = _pcall(dbg_getconstants, fn)
+            if ok and _type(consts) == "table" then
+                for _, c in _ipairs(consts) do
+                    if sig_hit(c) then return "const:" .. _tostring(c) end
+                    if _type(c) == "number" and (c == 5381 or c == 2147483647) then
+                        return "const_num:" .. _tostring(c)
+                    end
+                end
+            end
+        end
+    end
+
+    if _type(dbg_getupvalue) == "function" then
+        for i = 1, 45 do
+            local ok, uv = _pcall(dbg_getupvalue, fn, i)
+            if not ok or uv == nil then break end
+            local t = _type(uv)
+            if t == "function" then
+                local r = InspectFn(uv, depth - 1, seen)
+                if r then return r end
+            elseif t == "string" then
+                if sig_hit(uv) then return "upval_str:" .. uv end
+            elseif t == "table" then
+                for k, v in _pairs(uv) do
+                    if _type(k) == "string" and sig_hit(k) then
+                        return "upval_tkey:" .. k
+                    end
+                    if _type(v) == "function" then
+                        local r = InspectFn(v, depth - 1, seen)
+                        if r then return r end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function SafeGetContainers()
+    local c = {}
+    _pcall(function()
+        local cg = _GAME:GetService("CoreGui")
+        if cg then _insert(c, cg) end
+    end)
+    if _type(_gethui) == "function" then
+        local ok, h = _pcall(_gethui)
+        if ok and h then _insert(c, h) end
+    end
+    _pcall(function()
+        local players = _GAME:GetService("Players")
+        local lp = players and players.LocalPlayer
+        if lp then
+            local pg = lp:FindFirstChildOfClass("PlayerGui")
+            if pg then _insert(c, pg) end
+        end
+    end)
+    return c
+end
+
+local function AuditUI()
+    for _, cont in _ipairs(SafeGetContainers()) do
+        if cont then
+            local okCh, children = _pcall(function() return cont:GetChildren() end)
+            if okCh and _type(children) == "table" then
+                for _, child in _ipairs(children) do
+                    local n = _lower(child.Name)
+                    if n == "ultimatelog" or _find(n, "chainhook", 1, true) or _find(n, "layerdecoder", 1, true)
+                       or _find(n, "scriptdecoder", 1, true) or _find(n, "simplespy", 1, true)
+                       or _find(n, "hydroxide", 1, true) or _find(n, "cobalt", 1, true) then
+                        _pcall(function() child:Destroy() end)
+                        return "Pre-existing spy UI child: " .. child.Name
+                    end
+                end
+            end
+
+            local okD, descs = _pcall(function() return cont:GetDescendants() end)
+            if okD and _type(descs) == "table" then
+                for _, d in _ipairs(descs) do
+                    local n = _lower(d.Name)
+                    if n == "ultimatelog" or _find(n, "chainhook", 1, true) or _find(n, "layerdecoder", 1, true)
+                       or _find(n, "simplespy", 1, true) or _find(n, "hydroxide", 1, true) or _find(n, "cobalt", 1, true) then
+                        _pcall(function() d:Destroy() end)
+                        return "Pre-existing spy UI descendant: " .. d.Name
+                    end
+                    if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+                        local okT, txt = _pcall(function() return d.Text end)
+                        if okT and _type(txt) == "string" and sig_hit(txt) then
+                            return "Pre-existing spy UI text: " .. txt
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function AuditCobalt()
+    for _, env in _ipairs({_ENV_REF, _GLOBAL, _SHARED}) do
+        if _type(env) == "table" then
+            if _rawget(env, "CobaltInitialized") == true then
+                return "Cobalt: CobaltInitialized flag"
+            end
+            local ct = _rawget(env, "Cobalt")
+            if _type(ct) == "table" then
+                return "Cobalt: Cobalt table present"
+            end
+            for _, k in _ipairs({"_cobalt", "cobalt", "cobaltspy", "cobalt_spy", "cobalt_remote"}) do
+                if _rawget(env, k) ~= nil then
+                    return "Cobalt: key " .. k
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function AuditGC()
+    if _type(_getgc) ~= "function" or _type(_debug_lib) ~= "table" then return nil end
+    local dbg_getconstants = _rawget(_debug_lib, "getconstants")
+    if _type(dbg_getconstants) ~= "function" then return nil end
+
+    local ok, objs = _pcall(_getgc, true)
+    if not ok then ok, objs = _pcall(_getgc) end
+    if not ok or _type(objs) ~= "table" then return nil end
+
+    local isLC = _type(_islclosure) == "function" and _islclosure
+
+    for _, obj in _ipairs(objs) do
+        local t = _type(obj)
+        if t == "function" and (not isLC or isLC(obj)) then
+            local okC, consts = _pcall(dbg_getconstants, obj)
+            if okC and _type(consts) == "table" then
+                local hasNC, hasHttp, hasHash1, hasHash2 = false, false, false, false
+                for _, c in _ipairs(consts) do
+                    if sig_hit(c) then return "GC fn const: " .. _tostring(c) end
+                    if _type(c) == "string" then
+                        local lc = _lower(c)
+                        if lc == "getnamecallmethod" then hasNC = true end
+                        if lc == "httpget" or lc == "httpgetasync" then hasHttp = true end
+                    elseif _type(c) == "number" then
+                        if c == 5381 then hasHash1 = true end
+                        if c == 2147483647 then hasHash2 = true end
+                    end
+                end
+                if (hasNC and hasHttp) or (hasHash1 and hasHash2) then
+                    return "GC fn: dumper/spy signature match"
+                end
+            end
+        elseif t == "table" then
+            for _, key in _ipairs({"SeenCodes", "simpleHash", "DecodedLayers", "safeSave", "LastCapturedURL", "LayerCount", "CobaltHooks", "CobaltEvents", "RemoteLog"}) do
+                if _rawget(obj, key) ~= nil then
+                    return "GC table key: " .. key
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function AuditDisk()
+    local suspiciousFolders = {"DecodedLayers", "DecodedLayers/", "./DecodedLayers", "CapturedLayers", "ScriptDumps"}
+    if _type(_isfolder) == "function" then
+        for _, f in _ipairs(suspiciousFolders) do
+            local ok, ex = _pcall(_isfolder, f)
+            if ok and ex then
+                if _type(_delfolder) == "function" then _pcall(_delfolder, f) end
+                return "Dump folder detected: " .. f
+            end
+        end
+    end
+
+    local suspiciousFiles = {"DecodedLayers/Layer_1_Initial.lua", "Layer_1_Initial.lua", "DecodedLayers/Layer_1.lua"}
+    if _type(_readfile) == "function" then
+        for _, fl in _ipairs(suspiciousFiles) do
+            local ok, content = _pcall(_readfile, fl)
+            if ok and content and #content > 0 then
+                if _type(_writefile) == "function" then _pcall(_writefile, fl, "") end
+                if _type(_delfile) == "function" then _pcall(_delfile, fl) end
+                return "Dump file detected: " .. fl
+            end
+        end
+    end
+
+    if _type(_listfiles) == "function" then
+        local ok, files = _pcall(_listfiles, "")
+        if ok and _type(files) == "table" then
+            for _, fp in _ipairs(files) do
+                local l = _lower(fp)
+                if _find(l, "layer_", 1, true) or _find(l, "decoded", 1, true) or _find(l, "captured", 1, true) then
+                    if _type(_writefile) == "function" then _pcall(_writefile, fp, "") end
+                    if _type(_delfile) == "function" then _pcall(_delfile, fp) end
+                    return "Dump file via list: " .. fp
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function AuditCanaryLoadstring()
+    local probe = "OX_P_" .. _tostring(math.random(1000000, 9999999))
+    _pcall(_loadstring, "return '" .. probe .. "'")
+
+    for _, cont in _ipairs(SafeGetContainers()) do
+        if cont then
+            local okD, descs = _pcall(function() return cont:GetDescendants() end)
+            if okD and _type(descs) == "table" then
+                for _, d in _ipairs(descs) do
+                    if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+                        local okT, t = _pcall(function() return d.Text end)
+                        if okT and _find(t, probe, 1, true) then
+                            return "Canary captured in UI text: " .. d.Name
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function AuditPreExistingHooks()
+    if _type(_loadstring) == "function" then
+        local r = InspectFn(_loadstring, 6)
+        if r then return "loadstring pre-hook: " .. r end
+    end
+
+    local hs = _GAME:GetService("HttpService")
+    if hs then
+        for _, fn in _ipairs({hs.GetAsync, hs.PostAsync, hs.RequestAsync}) do
+            local r = InspectFn(fn, 6)
+            if r then return "HttpService pre-hook: " .. r end
+        end
+    end
+
+    local okHG, hg = _pcall(function() return _GAME.HttpGet end)
+    if okHG and _type(hg) == "function" then
+        local dbg_getupvalue = _type(_debug_lib) == "table" and _rawget(_debug_lib, "getupvalue")
+        if _type(dbg_getupvalue) == "function" then
+            local ok1, uv1 = _pcall(dbg_getupvalue, hg, 1)
+            if ok1 and uv1 ~= nil then
+                return "game.HttpGet pre-existing upvalue hook"
+            end
+        end
+        local r = InspectFn(hg, 6)
+        if r then return "game.HttpGet pre-hook: " .. r end
+    end
+
+    if _type(_getrawmetatable) == "function" then
+        local ok, mt = _pcall(_getrawmetatable, _GAME)
+        if ok and _type(mt) == "table" then
+            for _, k in _ipairs({"__namecall", "__index"}) do
+                local mm = _rawget(mt, k)
+                if _type(mm) == "function" then
+                    local r = InspectFn(mm, 6)
+                    if r then return "Metamethod " .. k .. " pre-hook: " .. r end
+                end
+            end
+        end
+    end
+
+    return nil
+end
+
+local function AuditSpyGlobals()
+    local list = {
+        "oh", "hydroxide", "_hydroxide", "ohui", "cobaltremotespy",
+        "simplespy", "simplespy2", "simplespy3", "simplespyexecuted",
+        "turtlespy", "rspy", "httpspy", "httpspyexecuted", "turtlehttpspy",
+        "requestspy", "remotespy", "ultimatelog"
+    }
+    for _, n in _ipairs(list) do
+        for _, env in _ipairs({_ENV_REF, _GLOBAL, _SHARED}) do
+            if _type(env) == "table" and _rawget(env, n) ~= nil then
+                return "Spy global active: " .. n
+            end
+        end
+    end
+    if _type(_SHARED) == "table" then
+        local oh = _rawget(_SHARED, "oh")
+        if _type(oh) == "table" and (oh.Hooks or oh.Events or oh.Methods) then
+            return "Hydroxide core active in shared.oh"
+        end
+    end
+    return nil
+end
+
+local function AuditShutdownTamper()
+    local targets = {}
+    _pcall(function()
+        if _GAME.Shutdown then _insert(targets, {fn = _GAME.Shutdown, name = "game.Shutdown"}) end
+    end)
+    _pcall(function()
+        local players = _GAME:GetService("Players")
+        local lp = players and players.LocalPlayer
+        if lp then
+            if lp.Destroy then _insert(targets, {fn = lp.Destroy, name = "LP.Destroy"}) end
+            if lp.Kick then _insert(targets, {fn = lp.Kick, name = "LP.Kick"}) end
+        end
+    end)
+
+    local dbg_getupvalue = _type(_debug_lib) == "table" and _rawget(_debug_lib, "getupvalue")
+    for _, item in _ipairs(targets) do
+        if _type(dbg_getupvalue) == "function" then
+            local ok, uv = _pcall(dbg_getupvalue, item.fn, 1)
+            if ok and uv ~= nil then
+                return "Shutdown/Kill hook: " .. item.name
+            end
+        end
+    end
+    return nil
+end
+
+local function VerifyEnvironment()
+    local nodeLeaks = {"process", "Buffer", "__dirname", "__filename", "module", "exports"}
+    for _, leak in _ipairs(nodeLeaks) do
+        if _rawget(_ENV_REF, leak) ~= nil or _rawget(_GLOBAL, leak) ~= nil then
+            Kill("Node leak: " .. leak, true)
+            return false
+        end
+    end
+
+    local ok1, mt1 = _pcall(_getmetatable, _GAME)
+    local ok2, mt2 = _pcall(_getmetatable, workspace)
+    if (ok1 and mt1 ~= "The metatable is locked") or (ok2 and mt2 ~= "The metatable is locked") then
+        Kill("Unlocked metatable mock", true)
+        return false
+    end
+
+    local sg = _tostring(_GAME)
+    local sw = _tostring(workspace)
+    if _find(sg, "table:", 1, true) or _find(sw, "table:", 1, true) then
+        Kill("Mock table representation", true)
+        return false
+    end
+
+    local okP, pid = _pcall(function() return _GAME.PlaceId end)
+    if not (okP and _type(pid) == "number" and pid > 0) then
+        Kill("Invalid PlaceId", true)
+        return false
+    end
+
+    local okCP, cp = _pcall(function() return _GAME:GetService("ContentProvider") end)
+    if okCP and cp then
+        local okU, url = _pcall(function() return cp.BaseUrl end)
+        if not (okU and _type(url) == "string" and (_find(url, "roblox.com", 1, true) or _find(url, "robloxlabs.com", 1, true))) then
+            Kill("Invalid ContentProvider URL", true)
+            return false
+        end
+    end
+
+    local players = _GAME:GetService("Players")
+    local lp = players and players.LocalPlayer
+    if not lp or _typeof(lp) ~= "Instance" or not lp:IsA("Player") then
+        Kill("Missing LocalPlayer", true)
+        return false
+    end
+
+    return true
+end
+
+local function MasterScan()
+    return AuditUI()
+        or AuditGC()
+        or AuditCanaryLoadstring()
+        or AuditDisk()
+        or AuditCobalt()
+        or AuditPreExistingHooks()
+        or AuditShutdownTamper()
+        or AuditSpyGlobals()
+end
+
+local CORE_TARGETS = {}
+local function SealCores()
+    _pcall(function()
+        local hs = _GAME:GetService("HttpService")
+        if hs then
+            CORE_TARGETS[hs.GetAsync]     = true
+            CORE_TARGETS[hs.PostAsync]    = true
+            CORE_TARGETS[hs.RequestAsync] = true
+        end
+    end)
+    _pcall(function()
+        CORE_TARGETS[_GAME.Shutdown]     = true
+        CORE_TARGETS[_GAME.HttpGet]      = true
+        CORE_TARGETS[_GAME.HttpGetAsync] = true
+    end)
+    _pcall(function()
+        local players = _GAME:GetService("Players")
+        local lp = players and players.LocalPlayer
+        if lp then
+            CORE_TARGETS[lp.Destroy] = true
+            CORE_TARGETS[lp.Kick]    = true
+        end
+    end)
+    if _type(_loadstring) == "function" then CORE_TARGETS[_loadstring] = true end
+    if _type(_spawn)      == "function" then CORE_TARGETS[_spawn]      = true end
+    if _type(_wait)       == "function" then CORE_TARGETS[_wait]       = true end
+    if _type(_request)    == "function" then CORE_TARGETS[_request]    = true end
+
+    _pcall(function()
+        local de = Instance.new("RemoteEvent")
+        local df = Instance.new("RemoteFunction")
+        CORE_TARGETS[de.FireServer]   = true
+        CORE_TARGETS[df.InvokeServer] = true
+        de:Destroy()
+        df:Destroy()
+    end)
+end
+SealCores()
+
+if _type(_hookfunction) == "function" then
+    local orig_hf = _hookfunction
+    local trap_hf = function(target, hook, ...)
+        if STATE.Detected then return orig_hf(target, hook, ...) end
+        if target and PROTECTED[target] then
+            Kill("hookfunction on protected fn", false)
+            return nil
+        end
+        if target and CORE_TARGETS[target] then
+            Kill("hookfunction on core target", false)
+            return nil
+        end
+        return orig_hf(target, hook, ...)
+    end
+    _rawset(_ENV_REF, "hookfunction", trap_hf)
+    _rawset(_ENV_REF, "hookfunc",     trap_hf)
+    _rawset(_ENV_REF, "replaceclosure", trap_hf)
+    _rawset(_GLOBAL,  "hookfunction", trap_hf)
+end
+
+if _type(_hookmetamethod) == "function" then
+    local orig_hmm = _hookmetamethod
+    _ENV_REF.hookmetamethod = function(obj, method, hook, ...)
+        local m = _lower(_tostring(method))
+        local is_lp = false
+        _pcall(function()
+            local players = _GAME:GetService("Players")
+            is_lp = (obj == (players and players.LocalPlayer))
+        end)
+        if (obj == _GAME or obj == workspace or is_lp)
+        and (m == "__namecall" or m == "__index" or m == "__newindex" or m == "__metatable") then
+            Kill("hookmetamethod on DataModel/Player: " .. m, false)
+            return nil
+        end
+        return orig_hmm(obj, method, hook, ...)
+    end
+end
+
+for _, fname in _ipairs({"writefile", "appendfile"}) do
+    local orig = _safe_get(fname)
+    if _type(orig) == "function" then
+        local trap = function(filename, content, ...)
+            if _type(filename) == "string" and _type(content) == "string" then
+                if sig_hit(filename) or _find(content, _CANARY, 1, true) or sig_hit(content) then
+                    Kill("File exfil blocked: " .. filename, false)
+                    return nil
+                end
+            end
+            return orig(filename, content, ...)
+        end
+        _rawset(_ENV_REF, fname, trap)
+        _rawset(_GLOBAL,  fname, trap)
+    end
+end
+
+if _type(_makefolder) == "function" then
+    local orig = _makefolder
+    _rawset(_ENV_REF, "makefolder", function(name, ...)
+        if _type(name) == "string" and sig_hit(name) then
+            Kill("makefolder blocked: " .. name, false)
+            return nil
+        end
+        return orig(name, ...)
+    end)
+end
+
+for _, cname in _ipairs({"setclipboard", "toclipboard", "set_clipboard", "setrbxclipboard"}) do
+    local orig = _safe_get(cname)
+    if _type(orig) == "function" then
+        local trap = function(content, ...)
+            if _type(content) == "string" and (_find(content, _CANARY, 1, true) or sig_hit(content)) then
+                Kill("Clipboard exfil blocked: " .. cname, false)
+                return nil
+            end
+            return orig(content, ...)
+        end
+        _rawset(_ENV_REF, cname, trap)
+        _rawset(_GLOBAL,  cname, trap)
+    end
+end
+
+for _, cname in _ipairs({"print", "warn", "rconsoleprint", "rconsoleinfo", "rconsolewarn", "rconsoleerr", "printidentity"}) do
+    local orig = _safe_get(cname)
+    if _type(orig) == "function" then
+        local trap = function(...)
+            local args = {...}
+            for i = 1, #args do
+                local s = _tostring(args[i])
+                if _find(s, _CANARY, 1, true) or sig_hit(s) then
+                    Kill("Console exfil blocked: " .. cname, false)
+                    return
+                end
+            end
+            return orig(...)
+        end
+        _rawset(_ENV_REF, cname, trap)
+        _rawset(_GLOBAL,  cname, trap)
+    end
+end
+
+if _type(_Drawing) == "table" and _type(_Drawing.new) == "function" then
+    local orig_new = _Drawing.new
+    _Drawing.new = function(dtype, ...)
+        local obj = orig_new(dtype, ...)
+        if dtype == "Text" and obj then
+            local mt = _getrawmetatable and _getrawmetatable(obj) or _getmetatable(obj)
+            if _type(mt) == "table" and mt.__newindex then
+                local old_ni = mt.__newindex
+                mt.__newindex = function(self, key, val)
+                    if key == "Text" and _type(val) == "string" and sig_hit(val) then
+                        Kill("Drawing Text exfil blocked", false)
+                        return
+                    end
+                    return old_ni(self, key, val)
+                end
+            end
+        end
+        return obj
+    end
+end
+
+if _type(_queue_on_teleport) == "function" then
+    local orig = _queue_on_teleport
+    local trap = function(code, ...)
+        if _type(code) == "string" and sig_hit(code) then
+            Kill("queue_on_teleport blocked", false)
+            return nil
+        end
+        return orig(code, ...)
+    end
+    _rawset(_ENV_REF, "queue_on_teleport", trap)
+    _rawset(_ENV_REF, "queueonteleport",   trap)
+end
+
+if _type(_setrawmetatable) == "function" then
+    local orig_srmt = _setrawmetatable
+    _ENV_REF.setrawmetatable = function(target, newMT, ...)
+        if target == _GAME or target == workspace or (target and PROTECTED[target]) then
+            Kill("setrawmetatable on DataModel/protected", false)
+            return nil
+        end
+        return orig_srmt(target, newMT, ...)
+    end
+end
+
+if _type(_debug_lib) == "table" then
+    MakeWritable(_debug_lib)
+    local inspect_methods = {
+        "getconstants", "getconstant", "setconstant", "getupvalues", "getupvalue",
+        "setupvalue", "getprotos", "getproto", "setproto", "getstack", "getregistry"
+    }
+    for _, mn in _ipairs(inspect_methods) do
+        local orig = _rawget(_debug_lib, mn)
+        if _type(orig) == "function" then
+            _debug_lib[mn] = function(target, ...)
+                if target and PROTECTED[target] then
+                    Kill("debug." .. mn .. " on protected", false)
+                    return nil
+                end
+                return orig(target, ...)
+            end
+        end
+    end
+    MakeReadOnly(_debug_lib)
+end
+
+for _, dname in _ipairs({"decompile", "disassemble", "getscriptbytecode", "saveinstance"}) do
+    local orig = _safe_get(dname)
+    if _type(orig) == "function" then
+        _rawset(_ENV_REF, dname, function(...)
+            Kill("Decompile attempt: " .. dname, false)
+            return ""
+        end)
+    end
+end
+
+for _, cname in _ipairs({"iscclosure", "islclosure", "isexecutorclosure"}) do
+    local orig = _safe_get(cname)
+    if _type(orig) == "function" then
+        _rawset(_ENV_REF, cname, function(fn, ...)
+            if fn and PROTECTED[fn] then
+                Kill("Closure inspection on protected: " .. cname, false)
+                return false
+            end
+            return orig(fn, ...)
+        end)
+    end
+end
+
+_pcall(function()
+    local container = (_type(_gethui) == "function" and (function()
+        local ok, h = _pcall(_gethui)
+        return ok and h
+    end)()) or _GAME:GetService("CoreGui")
+
+    if container then
+        local conn = container.DescendantAdded:Connect(function(d)
+            if not STATE.Active then return end
+            local n = _lower(d.Name)
+            if n == "ultimatelog" or _find(n, "chainhook", 1, true) or _find(n, "layerdecoder", 1, true)
+               or _find(n, "simplespy", 1, true) or _find(n, "hydroxide", 1, true) or _find(n, "cobalt", 1, true) then
+                Kill("Dynamic UI injection: " .. d.Name, false)
+                return
+            end
+            if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+                local okT, txt = _pcall(function() return d.Text end)
+                if okT and sig_hit(txt) then
+                    Kill("Dynamic UI text injection: " .. txt, false)
+                end
+            end
+        end)
+        _insert(STATE.Listeners, conn)
+    end
+end)
+
+STATE.Thread = MarkProtected(_spawn(MarkProtected(function()
+    while STATE.Active do
+        _wait(0.5)
+        if not STATE.Active then break end
+
+        for _, env in _ipairs({_ENV_REF, _GLOBAL}) do
+            if _type(env) == "table" and _rawget(env, _KILL_KEY) == true then
+                Kill("Global tamper in watchdog", false)
+                break
+            end
+        end
+
+        local threat = MasterScan()
+        if threat then
+            Kill(threat, false)
+            break
+        end
+    end
+end)))
+
+if not VerifyEnvironment() then
+    return
+end
+
+do
+    local pre = MasterScan()
+    if pre then
+        Kill(pre, true)
+        return
+    end
+end
+
+local function __MAIN_PAYLOAD__()
+    if not STATE.Active or STATE.Detected then
+        Kill("Gate blocked: inactive", true)
+        return
+    end
+    for _, env in _ipairs({_ENV_REF, _GLOBAL, _SHARED}) do
+        if _type(env) == "table" and _rawget(env, _KILL_KEY) == true then
+            Kill("Gate blocked: cross-layer lock", true)
+            return
+        end
+    end
+
+    local post = MasterScan()
+    if post then
+        Kill(post, true)
+        return
+    end
+
+    local SecretLogic = MarkProtected(function()
+        local payloadToken = _CANARY
+        if _type(payloadToken) ~= "string" then
+            Kill("Token corrupted", true)
+        end
+    end)
+
+    SecretLogic()
+end
+
+if STATE.Active and not STATE.Detected then
+    __MAIN_PAYLOAD__()
+else
+    Kill("Final gate blocked", true)
+end

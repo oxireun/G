@@ -1,0 +1,6 @@
+{
+  "name": "Secure Guard",
+  "description": "Secure Guard - Advanced Secure Script Obfuscator & Locker with Maximum Anti-Skid Protection",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
